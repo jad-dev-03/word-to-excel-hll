@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 from docx import Document
@@ -148,3 +149,33 @@ def test_option_starting_with_equals_remains_a_string(tmp_path):
     cell = workbook["Sheet1"]["E2"]
     assert cell.value == "=1"
     assert cell.data_type == "s"
+
+
+def test_soft_breaks_are_outside_formatting_tags_for_all_sample_cells(tmp_path):
+    workbook, _ = _convert(tmp_path)
+    sheet = workbook["Sheet1"]
+    invalid_break = re.compile(r"<(?:b|i|u|sup|sub)><br>|<br></(?:b|i|u|sup|sub)>")
+    for row in range(2, 102):
+        for column in ("C", "E", "G", "I", "K"):
+            assert invalid_break.search(sheet[f"{column}{row}"].value or "") is None
+
+
+def test_formatted_soft_break_regressions(tmp_path):
+    workbook, _ = _convert(tmp_path)
+    sheet = workbook["Sheet1"]
+    q13_stem = _value(sheet, 13, "C")
+    assert q13_stem.startswith(
+        "<b>Assertion (A):</b> The fluoride content in drinking water should neither be too "
+        "low nor too high.<br><b>Reason (R):</b> Deficiency of fluoride causes mottling of "
+        "teeth and its excess causes dental cavities in children.<br><br>"
+        "<b>अभिकथन (A):</b> "
+    )
+    q22_stem = _value(sheet, 22, "C")
+    assert "<br><b>Column X</b><br>P. " in q22_stem
+    assert "<br><b>स्तंभ Y</b><br>I. " in q22_stem
+    assert (
+        "</i>:<br><b>Vasthikarma:</b> a. Kala, b. Yoga, c. Karma"
+        "<br><b>Number of snehavasthi:</b> 1. 10, 2. 18, 3. 5<br><br>"
+    ) in _value(sheet, 73, "C")
+    assert _value(sheet, 1, "E") == "360 kN/m<sup>2</sup>"
+    assert "C<sub>v</sub>" in _value(sheet, 7, "E")

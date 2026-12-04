@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from zipfile import BadZipFile
 
 from docx import Document
@@ -35,6 +36,8 @@ HEADERS = (
 QUESTION_PATTERN = re.compile(r"^\s*Q\s*(\d+)\s*[.)]\s*")
 OPTION_PATTERN = re.compile(r"^\s*\(([A-D])\)\s*")
 FOOTER_PATTERN = re.compile(r"^\s*Page\s+\d+\s+of\s+\d+\s*$", re.IGNORECASE)
+RunFormat = tuple[bool, bool, bool, bool, bool]
+FormattedItem = tuple[Literal["text"], RunFormat, str] | tuple[Literal["br"]]
 
 
 class DocumentReadError(ValueError):
@@ -48,7 +51,7 @@ class NoQuestionsFoundError(ValueError):
 @dataclass
 class Question:
     number: int
-    stem_paragraphs: list[str]
+    stem_paragraphs: list[list[FormattedItem]]
     options: dict[str, Paragraph]
 
 
@@ -76,7 +79,7 @@ def _is_underlined(value: object) -> bool:
     return value is not None and value is not False and value != WD_UNDERLINE.NONE
 
 
-def _run_format(run) -> tuple[bool, bool, bool, bool, bool]:
+def _run_format(run) -> RunFormat:
     return (
         run.bold is True,
         run.italic is True,
@@ -86,9 +89,9 @@ def _run_format(run) -> tuple[bool, bool, bool, bool, bool]:
     )
 
 
-def _paragraph_runs(paragraph: Paragraph, prefix_length: int = 0):
-    """Return run text and formatting after removing a label from the run stream."""
-    runs = []
+def _paragraph_items(paragraph: Paragraph, prefix_length: int = 0) -> list[FormattedItem]:
+    """Split paragraph runs into formatted text segments and standalone breaks."""
+    items: list[FormattedItem] = []
     remaining = prefix_length
     for run in paragraph.runs:
         text = run.text
@@ -97,51 +100,62 @@ def _paragraph_runs(paragraph: Paragraph, prefix_length: int = 0):
             text = text[removed:]
             remaining -= removed
         if text:
-            runs.append((text, _run_format(run)))
-    return runs
+            formatting = _run_format(run)
+            segments = text.split("\n")
+            for index, segment in enumerate(segments):
+                if segment:
+                    if (
+                        items
+                        and items[-1][0] == "text"
+                        and items[-1][1] == formatting
+                    ):
+                        previous = items[-1]
+                        items[-1] = ("text", formatting, previous[2] + segment)
+                    else:
+                        items.append(("text", formatting, segment))
+                if index < len(segments) - 1:
+                    items.append(("br",))
+    return items
 
 
-def _formatted_text(paragraph: Paragraph, prefix_length: int = 0) -> str:
-    runs = _paragraph_runs(paragraph, prefix_length)
-    full_text = "".join(text for text, _ in runs)
-    if not full_text.strip():
-        return ""
+def _trim_items(items: list[FormattedItem]) -> list[FormattedItem]:
+    items = list(items)
+    while items and items[0][0] == "br":
+        items.pop(0)
+    while items and items[-1][0] == "br":
+        items.pop()
+    while items and items[0][0] == "text":
+        item = items[0]
+        trimmed = item[2].lstrip()
+        if trimmed:
+            items[0] = ("text", item[1], trimmed)
+            break
+        items.pop(0)
+    while items and items[-1][0] == "text":
+        item = items[-1]
+        trimmed = item[2].rstrip()
+        if trimmed:
+            items[-1] = ("text", item[1], trimmed)
+            break
+        items.pop()
+    while items and items[0][0] == "br":
+        items.pop(0)
+    while items and items[-1][0] == "br":
+        items.pop()
+    return items
 
-    leading_trim = len(full_text) - len(full_text.lstrip())
-    trailing_trim = len(full_text) - len(full_text.rstrip())
-    start = leading_trim
-    end = len(full_text) - trailing_trim
-    chunks = []
-    offset = 0
-    for text, formatting in runs:
-        run_start = offset
-        run_end = offset + len(text)
-        offset = run_end
-        kept_start = max(start, run_start)
-        kept_end = min(end, run_end)
-        if kept_start >= kept_end:
-            continue
-        kept = text[kept_start - run_start : kept_end - run_start]
-        chunks.append((kept, formatting, kept.isspace()))
 
-    merged: list[tuple[str, tuple[bool, bool, bool, bool, bool]]] = []
-    for text, formatting, whitespace_only in chunks:
-        if (
-            merged
-            and not whitespace_only
-            and not merged[-1][0].isspace()
-            and merged[-1][1] == formatting
-        ):
-            merged[-1] = (merged[-1][0] + text, formatting)
-        else:
-            merged.append((text, formatting))
-
+def _render_items(items: list[FormattedItem]) -> str:
+    items = _trim_items(items)
     output = []
-    for text, (bold, italic, underline, superscript, subscript) in merged:
-        if text.isspace():
-            output.append(text.replace("\n", "<br>"))
+    for item in items:
+        if item[0] == "br":
+            output.append("<br>")
             continue
-        text = text.replace("\n", "<br>")
+        _, (bold, italic, underline, superscript, subscript), text = item
+        if text.isspace():
+            output.append(text)
+            continue
         opening = []
         closing = []
         for enabled, tag in (
@@ -156,6 +170,10 @@ def _formatted_text(paragraph: Paragraph, prefix_length: int = 0) -> str:
                 closing.insert(0, f"</{tag}>")
         output.extend((*opening, text, *closing))
     return "".join(output)
+
+
+def _formatted_text(paragraph: Paragraph, prefix_length: int = 0) -> str:
+    return _render_items(_paragraph_items(paragraph, prefix_length))
 
 
 def _paragraph_text(paragraph: Paragraph) -> str:
@@ -201,8 +219,8 @@ def _parse_questions(paper_path: str | Path, warnings: list[str]) -> list[Questi
                 continue
             seen_numbers.add(number)
             current = Question(number, [], {})
-            remainder = _formatted_text(paragraph, question_match.end())
-            if remainder:
+            remainder = _paragraph_items(paragraph, question_match.end())
+            if _render_items(remainder):
                 current.stem_paragraphs.append(remainder)
             continue
 
@@ -226,9 +244,9 @@ def _parse_questions(paper_path: str | Path, warnings: list[str]) -> list[Questi
                 f"{_paragraph_text(paragraph)[:80]}"
             )
         else:
-            rendered = _formatted_text(paragraph)
-            if rendered:
-                current.stem_paragraphs.append(rendered)
+            items = _paragraph_items(paragraph)
+            if _render_items(items):
+                current.stem_paragraphs.append(items)
 
     finish_question()
     if not questions:
@@ -309,7 +327,12 @@ def convert_documents(
         sheet.column_dimensions[sheet.cell(row=1, column=column).column_letter].width = width
 
     for row_number, question in enumerate(questions, start=2):
-        stem = "<br><br>".join(question.stem_paragraphs)
+        stem_items = []
+        for index, paragraph_items in enumerate(question.stem_paragraphs):
+            if index:
+                stem_items.extend((("br",), ("br",)))
+            stem_items.extend(paragraph_items)
+        stem = _render_items(stem_items)
         option_values = {}
         for label, paragraph in question.options.items():
             match = OPTION_PATTERN.match(paragraph.text)
