@@ -120,7 +120,17 @@ class ConverterApp:
             self.status.set("Conversion failed.")
             return
         except OSError as exc:
+            messagebox.showerror(
+                "Conversion failed", f"Could not write or read a file: {exc}"
+            )
             self.status.set(f"Conversion failed: {exc}")
+            return
+        except Exception as exc:
+            messagebox.showerror(
+                "Unexpected error",
+                f"The conversion could not be completed.\n\n{type(exc).__name__}: {exc}",
+            )
+            self.status.set("Conversion failed.")
             return
 
         self.status.set(f"Done: {result.question_count} questions written")

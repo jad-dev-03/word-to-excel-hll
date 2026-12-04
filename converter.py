@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -36,6 +37,7 @@ HEADERS = (
 QUESTION_PATTERN = re.compile(r"^\s*Q\s*(\d+)\s*[.)]\s*")
 OPTION_PATTERN = re.compile(r"^\s*\(([A-D])\)\s*")
 FOOTER_PATTERN = re.compile(r"^\s*Page\s+\d+\s+of\s+\d+\s*$", re.IGNORECASE)
+VALID_ANSWERS = frozenset("ABCD")
 RunFormat = tuple[bool, bool, bool, bool, bool]
 FormattedItem = tuple[Literal["text"], RunFormat, str] | tuple[Literal["br"]]
 
@@ -198,11 +200,6 @@ def _parse_questions(paper_path: str | Path, warnings: list[str]) -> list[Questi
     def finish_question() -> None:
         if current is None:
             return
-        if len(current.stem_paragraphs) != 2:
-            warnings.append(
-                f"Question {current.number}: stem has "
-                f"{len(current.stem_paragraphs)} paragraph(s), expected 2."
-            )
         questions.append(current)
 
     for paragraph in document.paragraphs:
@@ -251,6 +248,26 @@ def _parse_questions(paper_path: str | Path, warnings: list[str]) -> list[Questi
     finish_question()
     if not questions:
         raise NoQuestionsFoundError("No questions found in the question paper.")
+
+    counts = Counter(len(question.stem_paragraphs) for question in questions)
+    usual_counts = Counter(
+        {count: frequency for count, frequency in counts.items() if count > 0}
+    )
+    usual = usual_counts.most_common(1)[0][0] if usual_counts else None
+    for question in questions:
+        count = len(question.stem_paragraphs)
+        if count == 0:
+            warnings.append(f"Question {question.number}: stem is empty.")
+        elif usual is not None and count != usual:
+            warnings.append(
+                f"Question {question.number}: stem has {count} paragraph(s); "
+                f"most questions have {usual}."
+            )
+        elif count > 2:
+            warnings.append(
+                f"Question {question.number}: stem has {count} paragraphs "
+                "(more than 2: one per language expected)."
+            )
     return questions
 
 
@@ -368,14 +385,14 @@ def convert_documents(
         answer = answers.get(question.number, "")
         if not answer:
             warnings.append(f"Question {question.number}: answer is missing.")
-        elif answer not in "ABCD":
+        elif answer not in VALID_ANSWERS:
             warnings.append(
                 f"Question {question.number}: invalid answer {answer!r}; expected A-D."
             )
 
     for number in sorted(set(answers) - question_numbers):
         answer = answers[number]
-        if answer and answer not in "ABCD":
+        if answer and answer not in VALID_ANSWERS:
             warnings.append(
                 f"Answer key question {number}: invalid answer {answer!r}; expected A-D."
             )

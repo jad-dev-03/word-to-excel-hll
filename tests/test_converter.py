@@ -22,6 +22,32 @@ def _value(sheet, number: int, column: str):
     return sheet[f"{column}{number + 1}"].value
 
 
+def _create_documents(tmp_path, stem_counts, answers=None):
+    paper = Document()
+    key = Document()
+    answer_table = key.add_table(rows=1, cols=2)
+    answer_table.rows[0].cells[0].text = "Q. No."
+    answer_table.rows[0].cells[1].text = "Answer"
+
+    answers = answers or ["A"] * len(stem_counts)
+    for number, (paragraph_count, answer) in enumerate(zip(stem_counts, answers), start=1):
+        first_stem = f"Q{number}.\tQuestion {number} stem" if paragraph_count else f"Q{number}."
+        paper.add_paragraph(first_stem)
+        for paragraph_number in range(1, paragraph_count):
+            paper.add_paragraph(f"Question {number} stem paragraph {paragraph_number + 1}")
+        for option in "ABCD":
+            paper.add_paragraph(f"({option})\t{option}")
+        row = answer_table.add_row()
+        row.cells[0].text = str(number)
+        row.cells[1].text = answer
+
+    paper_path = tmp_path / "small-paper.docx"
+    key_path = tmp_path / "small-key.docx"
+    paper.save(paper_path)
+    key.save(key_path)
+    return paper_path, key_path
+
+
 def test_sample_conversion_layout_content_and_formats(tmp_path):
     workbook, result = _convert(tmp_path)
     assert workbook.sheetnames == ["Sheet1"]
@@ -98,6 +124,13 @@ def test_sample_conversion_layout_content_and_formats(tmp_path):
         and sheet[f"{column}{row}"].alignment.vertical == "top"
         for row in range(2, 102)
         for column in ("A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M")
+    )
+    assert _value(sheet, 13, "C").startswith("<b>Assertion (A):</b>")
+    assert all(
+        "<b><br>" not in cell.value
+        for row in sheet.iter_rows()
+        for cell in row
+        if isinstance(cell.value, str)
     )
 
 
@@ -179,3 +212,65 @@ def test_formatted_soft_break_regressions(tmp_path):
     ) in _value(sheet, 73, "C")
     assert _value(sheet, 1, "E") == "360 kN/m<sup>2</sup>"
     assert "C<sub>v</sub>" in _value(sheet, 7, "E")
+
+
+def test_answer_validation_accepts_only_single_answer_letters(tmp_path):
+    expected_answers = ["A", "B", "C", "D", "AB", "BC", "ABCD", "E"]
+    paper_path, key_path = _create_documents(
+        tmp_path, [1] * len(expected_answers), expected_answers
+    )
+
+    _, result = _convert(tmp_path, paper_path, key_path)
+
+    invalid_warnings = [warning for warning in result.warnings if "invalid answer" in warning]
+    assert invalid_warnings == [
+        "Question 5: invalid answer 'AB'; expected A-D.",
+        "Question 6: invalid answer 'BC'; expected A-D.",
+        "Question 7: invalid answer 'ABCD'; expected A-D.",
+        "Question 8: invalid answer 'E'; expected A-D.",
+    ]
+
+
+def test_english_only_stems_do_not_warn_or_add_paragraph_breaks(tmp_path):
+    paper_path, key_path = _create_documents(tmp_path, [1, 1, 1])
+
+    workbook, result = _convert(tmp_path, paper_path, key_path)
+
+    assert not [warning for warning in result.warnings if "stem" in warning]
+    assert all("<br><br>" not in _value(workbook["Sheet1"], number, "C") for number in range(1, 4))
+
+
+def test_hindi_only_stems_do_not_warn_or_add_paragraph_breaks(tmp_path):
+    paper_path, key_path = _create_documents(tmp_path, [1, 1, 1])
+    paper = Document(paper_path)
+    for paragraph in paper.paragraphs:
+        if paragraph.text.startswith("Q"):
+            paragraph.text = paragraph.text.replace("Question", "प्रश्न")
+    paper.save(paper_path)
+
+    workbook, result = _convert(tmp_path, paper_path, key_path)
+
+    assert not [warning for warning in result.warnings if "stem" in warning]
+    assert all("<br><br>" not in _value(workbook["Sheet1"], number, "C") for number in range(1, 4))
+
+
+def test_mixed_stem_paragraph_counts_warn_only_for_outlier(tmp_path):
+    paper_path, key_path = _create_documents(tmp_path, [2, 2, 2, 2, 1])
+
+    _, result = _convert(tmp_path, paper_path, key_path)
+
+    assert [warning for warning in result.warnings if "stem" in warning] == [
+        "Question 5: stem has 1 paragraph(s); most questions have 2."
+    ]
+
+
+def test_long_and_empty_stems_warn(tmp_path):
+    paper_path, key_path = _create_documents(tmp_path, [3, 0])
+
+    _, result = _convert(tmp_path, paper_path, key_path)
+
+    stem_warnings = [warning for warning in result.warnings if "stem" in warning]
+    assert stem_warnings == [
+        "Question 1: stem has 3 paragraphs (more than 2: one per language expected).",
+        "Question 2: stem is empty.",
+    ]
