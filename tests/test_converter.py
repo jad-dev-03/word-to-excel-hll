@@ -1,6 +1,7 @@
 import re
 from pathlib import Path
 
+import pytest
 from docx import Document
 from openpyxl import load_workbook
 
@@ -10,6 +11,17 @@ from converter import HEADERS, convert_documents
 SAMPLES = Path(__file__).parents[1] / "samples"
 PAPER = SAMPLES / "120 Q test data.docx"
 KEY = SAMPLES / "120 Q Ans Key Test data.docx"
+NIB_SAMPLE_NAMES = (
+    "NIB_CBT_Validation_100Q_Question_Paper.docx",
+    "NIB_CBT_Validation_100Q_Answer_Key.docx",
+)
+NIB_SAMPLE_DIR = (
+    SAMPLES
+    if all((SAMPLES / name).is_file() for name in NIB_SAMPLE_NAMES)
+    else Path.home() / "Downloads"
+)
+NIB_PAPER = NIB_SAMPLE_DIR / NIB_SAMPLE_NAMES[0]
+NIB_KEY = NIB_SAMPLE_DIR / NIB_SAMPLE_NAMES[1]
 
 
 def _convert(tmp_path, paper=PAPER, key=KEY):
@@ -214,6 +226,42 @@ def test_formatted_soft_break_regressions(tmp_path):
     assert "C<sub>v</sub>" in _value(sheet, 7, "E")
 
 
+@pytest.mark.skipif(
+    not NIB_PAPER.is_file() or not NIB_KEY.is_file(),
+    reason="NIB validation sample DOCX files are unavailable",
+)
+def test_nib_stems_use_language_blocks_and_keep_numeric_lines_with_hindi(tmp_path):
+    workbook, result = _convert(tmp_path, NIB_PAPER, NIB_KEY)
+    sheet = workbook["Sheet1"]
+
+    assert workbook["Sheet1"].max_row == 101
+    assert not result.warnings
+    assert _value(sheet, 4, "C") == (
+        "Identify the part of the sentence that contains an error:<br>"
+        "<u>Neither of the students</u> / <u>have submitted</u> / "
+        "<u>the assignment on time.</u> / <u>No error</u>"
+    )
+    assert _value(sheet, 10, "C") == (
+        "निम्नलिखित वाक्य में रेखांकित शब्द का भेद पहचानिए—<br>"
+        "राम<u>तेज़</u>दौड़ता है।"
+    )
+    assert _value(sheet, 17, "C") == (
+        "<b>Assertion (A):</b> Vaccination produces active immunity.<br>"
+        "<b>Reason (R):</b> A vaccine stimulates the body to produce its own antibodies.<br>"
+        "Choose the correct option.<br><br>"
+        "<b>अभिकथन (A):</b>टीकाकरण से सक्रिय प्रतिरक्षा उत्पन्न होती है।<br>"
+        "<b>कारण (R):</b>टीका शरीर को स्वयं प्रतिरक्षी (एंटीबॉडी) बनाने के लिए प्रेरित करता है।<br>"
+        "सही विकल्प चुनिए।"
+    )
+    assert _value(sheet, 67, "C") == (
+        "Find the next number in the series:<br>2, 6, 12, 20, 30, <b>?</b><br><br>"
+        "श्रेणी में अगली संख्या ज्ञात कीजिए:<br>2, 6, 12, 20, 30, <b>?</b>"
+    )
+    for number in (4, 5, 10, 17, 20, 38, 67, 81, 100):
+        expected_separators = 0 if number in (4, 5, 10) else 1
+        assert _value(sheet, number, "C").count("<br><br>") == expected_separators
+
+
 def test_answer_validation_accepts_only_single_answer_letters(tmp_path):
     expected_answers = ["A", "B", "C", "D", "AB", "BC", "ABCD", "E"]
     paper_path, key_path = _create_documents(
@@ -254,14 +302,12 @@ def test_hindi_only_stems_do_not_warn_or_add_paragraph_breaks(tmp_path):
     assert all("<br><br>" not in _value(workbook["Sheet1"], number, "C") for number in range(1, 4))
 
 
-def test_mixed_stem_paragraph_counts_warn_only_for_outlier(tmp_path):
+def test_mixed_stem_paragraph_counts_do_not_warn(tmp_path):
     paper_path, key_path = _create_documents(tmp_path, [2, 2, 2, 2, 1])
 
     _, result = _convert(tmp_path, paper_path, key_path)
 
-    assert [warning for warning in result.warnings if "stem" in warning] == [
-        "Question 5: stem has 1 paragraph(s); most questions have 2."
-    ]
+    assert not [warning for warning in result.warnings if "stem" in warning]
 
 
 def test_long_and_empty_stems_warn(tmp_path):
@@ -270,7 +316,4 @@ def test_long_and_empty_stems_warn(tmp_path):
     _, result = _convert(tmp_path, paper_path, key_path)
 
     stem_warnings = [warning for warning in result.warnings if "stem" in warning]
-    assert stem_warnings == [
-        "Question 1: stem has 3 paragraphs (more than 2: one per language expected).",
-        "Question 2: stem is empty.",
-    ]
+    assert stem_warnings == ["Question 2: stem is empty."]

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -178,6 +177,20 @@ def _formatted_text(paragraph: Paragraph, prefix_length: int = 0) -> str:
     return _render_items(_paragraph_items(paragraph, prefix_length))
 
 
+def _is_mostly_devanagari(paragraph_items: list[FormattedItem]) -> bool:
+    alphabetic_count = 0
+    devanagari_count = 0
+    for item in paragraph_items:
+        if item[0] != "text":
+            continue
+        for character in item[2]:
+            if character.isalpha():
+                alphabetic_count += 1
+                if 0x0900 <= ord(character) <= 0x097F:
+                    devanagari_count += 1
+    return alphabetic_count > 0 and devanagari_count * 2 >= alphabetic_count
+
+
 def _paragraph_text(paragraph: Paragraph) -> str:
     return paragraph.text.strip()
 
@@ -249,25 +262,9 @@ def _parse_questions(paper_path: str | Path, warnings: list[str]) -> list[Questi
     if not questions:
         raise NoQuestionsFoundError("No questions found in the question paper.")
 
-    counts = Counter(len(question.stem_paragraphs) for question in questions)
-    usual_counts = Counter(
-        {count: frequency for count, frequency in counts.items() if count > 0}
-    )
-    usual = usual_counts.most_common(1)[0][0] if usual_counts else None
     for question in questions:
-        count = len(question.stem_paragraphs)
-        if count == 0:
+        if not question.stem_paragraphs:
             warnings.append(f"Question {question.number}: stem is empty.")
-        elif usual is not None and count != usual:
-            warnings.append(
-                f"Question {question.number}: stem has {count} paragraph(s); "
-                f"most questions have {usual}."
-            )
-        elif count > 2:
-            warnings.append(
-                f"Question {question.number}: stem has {count} paragraphs "
-                "(more than 2: one per language expected)."
-            )
     return questions
 
 
@@ -344,11 +341,30 @@ def convert_documents(
         sheet.column_dimensions[sheet.cell(row=1, column=column).column_letter].width = width
 
     for row_number, question in enumerate(questions, start=2):
+        hindi_start = next(
+            (
+                index
+                for index, paragraph_items in enumerate(question.stem_paragraphs)
+                if _is_mostly_devanagari(paragraph_items)
+            ),
+            None,
+        )
+        if hindi_start is None or hindi_start == 0:
+            stem_blocks = [question.stem_paragraphs]
+        else:
+            stem_blocks = [
+                question.stem_paragraphs[:hindi_start],
+                question.stem_paragraphs[hindi_start:],
+            ]
+
         stem_items = []
-        for index, paragraph_items in enumerate(question.stem_paragraphs):
-            if index:
+        for block_index, block in enumerate(stem_blocks):
+            if block_index:
                 stem_items.extend((("br",), ("br",)))
-            stem_items.extend(paragraph_items)
+            for paragraph_index, paragraph_items in enumerate(block):
+                if paragraph_index:
+                    stem_items.append(("br",))
+                stem_items.extend(paragraph_items)
         stem = _render_items(stem_items)
         option_values = {}
         for label, paragraph in question.options.items():
