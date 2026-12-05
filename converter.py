@@ -178,17 +178,17 @@ def _formatted_text(paragraph: Paragraph, prefix_length: int = 0) -> str:
 
 
 def _is_mostly_devanagari(paragraph_items: list[FormattedItem]) -> bool:
-    alphabetic_count = 0
-    devanagari_count = 0
+    devanagari = latin = 0
     for item in paragraph_items:
         if item[0] != "text":
             continue
-        for character in item[2]:
-            if character.isalpha():
-                alphabetic_count += 1
-                if 0x0900 <= ord(character) <= 0x097F:
-                    devanagari_count += 1
-    return alphabetic_count > 0 and devanagari_count * 2 >= alphabetic_count
+        for ch in item[2]:
+            code = ord(ch)
+            if 0x0900 <= code <= 0x097F:
+                devanagari += 1
+            elif "A" <= ch <= "Z" or "a" <= ch <= "z":
+                latin += 1
+    return devanagari > 0 and devanagari >= 0.3 * (devanagari + latin)
 
 
 def _paragraph_text(paragraph: Paragraph) -> str:

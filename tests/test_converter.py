@@ -5,7 +5,13 @@ import pytest
 from docx import Document
 from openpyxl import load_workbook
 
-from converter import HEADERS, convert_documents
+from converter import (
+    HEADERS,
+    _is_mostly_devanagari,
+    _paragraph_items,
+    _parse_questions,
+    convert_documents,
+)
 
 
 SAMPLES = Path(__file__).parents[1] / "samples"
@@ -260,6 +266,60 @@ def test_nib_stems_use_language_blocks_and_keep_numeric_lines_with_hindi(tmp_pat
     for number in (4, 5, 10, 17, 20, 38, 67, 81, 100):
         expected_separators = 0 if number in (4, 5, 10) else 1
         assert _value(sheet, number, "C").count("<br><br>") == expected_separators
+    assert _value(sheet, 14, "C") == (
+        "<i>Escherichia coli</i> is a<br><br>"
+        "<i>एशेरिकिया कोलाई</i> (<i>Escherichia coli</i>) एक"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("क्रेसल रेखाएँ (Kraissl's lines) क्या हैं?", True),
+        ("यह एक शुद्ध हिन्दी वाक्य है।", True),
+        ("दाब P=F/A; धारा I=V/R; शक्ति P=VI; E=mc2; F=ma; V=IR; R=V/I; C=Q/V", True),
+        ("This is an English sentence.", False),
+        ("What does the word ‘अग्नि’ mean in English?", False),
+        ("2, 6, 12, 20, 30, ?", False),
+    ],
+)
+def test_devanagari_detector_character_threshold(text, expected):
+    paragraph = Document().add_paragraph(text)
+    assert _is_mostly_devanagari(_paragraph_items(paragraph)) is expected
+
+
+@pytest.mark.skipif(
+    not NIB_PAPER.is_file() or not NIB_KEY.is_file(),
+    reason="NIB validation sample DOCX files are unavailable",
+)
+def test_bilingual_source_stems_have_one_block_separator_for_both_papers(tmp_path):
+    for paper, key in ((PAPER, KEY), (NIB_PAPER, NIB_KEY)):
+        workbook, result = _convert(tmp_path, paper, key)
+        assert not result.warnings
+        questions = _parse_questions(paper, [])
+        sheet = workbook["Sheet1"]
+        for question in questions:
+            hindi_start = next(
+                (
+                    index
+                    for index, paragraph_items in enumerate(question.stem_paragraphs)
+                    if _is_mostly_devanagari(paragraph_items)
+                ),
+                None,
+            )
+            if hindi_start is not None and hindi_start > 0:
+                assert _value(sheet, question.number, "C").count("<br><br>") == 1
+        if paper == NIB_PAPER:
+            for number in (4, 5, 10):
+                assert "<br><br>" not in _value(sheet, number, "C")
+
+
+def test_original_sample_q81_stem_has_language_block_separator(tmp_path):
+    workbook, result = _convert(tmp_path)
+    assert not result.warnings
+    assert _value(workbook["Sheet1"], 81, "C") == (
+        "Kraissl's lines are<br><br>क्रेसल रेखाएँ (Kraissl's lines) क्या हैं?"
+    )
 
 
 def test_answer_validation_accepts_only_single_answer_letters(tmp_path):
