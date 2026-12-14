@@ -6,7 +6,13 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from converter import DocumentReadError, NoQuestionsFoundError, convert_documents
+from converter import (
+    DocumentReadError,
+    NoQuestionsFoundError,
+    UnsupportedLayoutError,
+    convert_documents,
+)
+from quizxl.settings import LEVEL_CHOICES, Settings
 
 
 class ConverterApp:
@@ -18,23 +24,39 @@ class ConverterApp:
         self.paper_path = tk.StringVar()
         self.key_path = tk.StringVar()
         self.output_path = tk.StringVar()
+        self.level = tk.StringVar(value="EASY")
+        self.lock_options = tk.BooleanVar(value=True)
         self.status = tk.StringVar(value="Select the question paper, answer key, and output file.")
 
         self._file_row(0, "Question Paper (.docx)", self.paper_path, self._browse_paper)
         self._file_row(1, "Answer Key (.docx)", self.key_path, self._browse_key)
         self._file_row(2, "Output file (.xlsx)", self.output_path, self._browse_output)
 
+        ttk.Label(root, text="Level").grid(row=3, column=0, sticky="w", padx=8, pady=5)
+        ttk.Combobox(
+            root,
+            textvariable=self.level,
+            values=LEVEL_CHOICES,
+            state="readonly",
+            width=20,
+        ).grid(row=3, column=1, sticky="w", padx=4, pady=5)
+        ttk.Checkbutton(
+            root,
+            text="Lock option cells (Excel text prefix)",
+            variable=self.lock_options,
+        ).grid(row=4, column=0, columnspan=3, sticky="w", padx=8, pady=5)
+
         ttk.Button(root, text="Convert", command=self._convert).grid(
-            row=3, column=0, columnspan=3, pady=(8, 6)
+            row=5, column=0, columnspan=3, pady=(8, 6)
         )
         ttk.Label(root, textvariable=self.status).grid(
-            row=4, column=0, columnspan=3, sticky="w", padx=8, pady=4
+            row=6, column=0, columnspan=3, sticky="w", padx=8, pady=4
         )
 
-        ttk.Label(root, text="Warnings").grid(row=5, column=0, columnspan=3, sticky="w", padx=8)
+        ttk.Label(root, text="Warnings").grid(row=7, column=0, columnspan=3, sticky="w", padx=8)
         warning_frame = ttk.Frame(root)
-        warning_frame.grid(row=6, column=0, columnspan=3, sticky="nsew", padx=8, pady=(2, 8))
-        root.rowconfigure(6, weight=1)
+        warning_frame.grid(row=8, column=0, columnspan=3, sticky="nsew", padx=8, pady=(2, 8))
+        root.rowconfigure(8, weight=1)
         warning_frame.rowconfigure(0, weight=1)
         warning_frame.columnconfigure(0, weight=1)
         self.warning_text = tk.Text(warning_frame, height=10, wrap="word", state="disabled")
@@ -106,9 +128,15 @@ class ConverterApp:
         ):
             return
 
+        self.status.set("Converting…")
+        self.root.update_idletasks()
+        settings = Settings(
+            level=self.level.get(),
+            lock_option_cells=bool(self.lock_options.get()),
+        )
         try:
-            result = convert_documents(paper, key, output)
-        except (DocumentReadError, NoQuestionsFoundError) as exc:
+            result = convert_documents(paper, key, output, settings)
+        except (DocumentReadError, NoQuestionsFoundError, UnsupportedLayoutError) as exc:
             messagebox.showerror("Conversion failed", str(exc))
             self.status.set("Conversion failed.")
             return
@@ -133,13 +161,15 @@ class ConverterApp:
             self.status.set("Conversion failed.")
             return
 
-        self.status.set(f"Done: {result.question_count} questions written")
+        self.status.set(
+            f"Done: {result.question_count} questions written (layout: {result.layout})"
+        )
         self._set_warnings(result.warnings)
 
 
 def main() -> None:
     root = tk.Tk()
-    root.minsize(720, 390)
+    root.minsize(720, 440)
     ConverterApp(root)
     root.mainloop()
 
