@@ -2,7 +2,14 @@ VALID_ANSWERS = frozenset("ABCD")
 
 
 def validate(questions, answers, warnings):
-    if len(questions) != len(answers):
+    if not answers:
+        warnings.insert(
+            0,
+            "No answers could be read from the answer key. The Excel was created with an "
+            "empty Answer Key column. Expected a two-column table (Q. No. | Answer) or "
+            "entries such as '1 – A'.",
+        )
+    elif len(questions) != len(answers):
         warnings.append(
             f"Question count mismatch: paper has {len(questions)}, "
             f"answer key has {len(answers)} entries."
@@ -34,7 +41,8 @@ def validate(questions, answers, warnings):
                 )
         answer = answers.get(question.number, "")
         if not answer:
-            warnings.append(f"Question {question.number}: answer is missing.")
+            if answers:
+                warnings.append(f"Question {question.number}: answer is missing.")
         elif answer not in VALID_ANSWERS:
             warnings.append(
                 f"Question {question.number}: invalid answer {answer!r}; expected A-D."

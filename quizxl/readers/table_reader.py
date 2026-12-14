@@ -108,7 +108,12 @@ def read(document, warnings) -> list[Question]:
                     if _render_items(items):
                         right_lines.append(items)
                 if merged:
-                    left_lines = _cell_lines(left_cell)
+                    left_lines = []
+                    for index, paragraph in enumerate(left_cell.paragraphs):
+                        prefix = left_match.end() if index == 0 else 0
+                        items = _paragraph_items(paragraph, prefix)
+                        if _render_items(items):
+                            left_lines.append(items)
                     right_lines = list(left_lines)
                 current = Question(number, [left_lines, right_lines], {})
                 first_option_seen = False
